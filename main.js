@@ -3,11 +3,24 @@ const { pathToFileURL } = require('url');
 // 多语言：语言清单、词典与 t() 机制，与渲染进程共用 locales/ 下的同一份文件
 const Locales = require('./locales/index.js');
 const i18n = require('./i18n.js');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const readline = require('readline');
 const crypto = require('crypto');
+
+// Windows Shell identity. Keep this equal to electron-builder's build.appId.
+// The same ID is used by the installed shortcut, the running process, and the
+// source shortcut used for development validation.
+const WINDOWS_APP_ID = 'com.digitallab.desktop';
+// A previous dev experiment used this temporary ID. It is only accepted while
+// retiring the notification-generated legacy shortcut; it is never assigned to
+// the process again.
+const LEGACY_DEV_APP_ID = 'com.digitallab.desktop.dev.branded';
+const LEGACY_NOTIFICATION_SHORTCUT_NAME = 'Electron.lnk';
+const SHELL_SHCNE_DELETE = 2;
+const SHELL_SHCNF_PATHW_FLUSH = 0x1005;
+const POWERSHELL_TIMEOUT_MS = 2000;
 const { isTestHooksEnabled } = require('./core/test_hook_policy.js');
 
 // ── DL-SEC-02 / DL-SEC-02-A 验收测试钩子（生产构建强制关闭）──
@@ -331,11 +344,180 @@ const STDERR_BUFFER_MAX = 30;
 const pendingRequests = new Map();
 
 function getWindowIcon() {
-  return path.join(__dirname, 'build', 'icons', 'icon.ico');
+  // Use PNG for BrowserWindow/taskbar; the ICO remains the EXE/shortcut icon.
+  // 512px PNG keeps the same brand mark at high DPI in dev and packaged builds.
+  return path.join(__dirname, 'build', 'icons', 'icon_512.png');
 }
 
 function getTrayIcon() {
   return path.join(__dirname, 'build', 'icons', 'icon_tray.png');
+}
+
+function quoteWindowsArg(value) {
+  return '"' + String(value).replace(/"/g, '\\"') + '"';
+}
+
+// Declare the Windows Shell properties used when Explorer has no conflicting
+// shortcut for this AppUserModelID. WM_GETICON is window-only; it does not set
+// the taskbar relaunch icon/name. The second call makes the ID the final write
+// (Microsoft requires the relaunch properties before the ID triggers refresh).
+function applyWindowsTaskbarIdentity(win) {
+  if (process.platform !== 'win32' || process.windowsStore || !win || win.isDestroyed()) return;
+  const iconPath = app.isPackaged
+    ? process.execPath
+    : path.join(__dirname, 'build', 'icons', 'icon.ico');
+  const relaunchCommand = app.isPackaged
+    ? quoteWindowsArg(process.execPath)
+    : quoteWindowsArg(process.execPath) + ' ' + quoteWindowsArg(__dirname);
+  try {
+    win.setAppDetails({
+      appId: WINDOWS_APP_ID,
+      appIconPath: iconPath,
+      appIconIndex: 0,
+      relaunchCommand: relaunchCommand,
+      relaunchDisplayName: 'DigitalLab',
+    });
+    // Final write: AppID only, after relaunch properties.
+    win.setAppDetails({ appId: WINDOWS_APP_ID });
+  } catch (e) {
+    writeLog('setAppDetails failed: ' + ((e && e.message) || e));
+  }
+}
+
+function runWindowsPowerShell(script, extraEnv, timeout) {
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows',
+    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const env = Object.assign({}, process.env, extraEnv || {});
+  const result = spawnSync(powershell, [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-Command', script,
+  ], {
+    encoding: 'utf8',
+    timeout: timeout || POWERSHELL_TIMEOUT_MS,
+    windowsHide: true,
+    env: env,
+  });
+  return result;
+}
+
+function readLegacyShortcut(shortcutPath) {
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$p = $env:DL_LEGACY_SHORTCUT
+if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+  [pscustomobject]@{ exists = $false } | ConvertTo-Json -Compress
+  exit 0
+}
+$sh = New-Object -ComObject WScript.Shell
+$s = $sh.CreateShortcut($p)
+$dir = Split-Path -Path $p -Parent
+$name = Split-Path -Path $p -Leaf
+$shell = New-Object -ComObject Shell.Application
+$folder = $shell.Namespace($dir)
+$item = if ($folder) { $folder.ParseName($name) } else { $null }
+$appId = if ($item) { $item.ExtendedProperty('System.AppUserModel.ID') } else { $null }
+[pscustomobject]@{
+  exists = $true
+  target = $s.TargetPath
+  arguments = $s.Arguments
+  icon = $s.IconLocation
+  appId = $appId
+} | ConvertTo-Json -Compress
+`;
+  const result = runWindowsPowerShell(script, { DL_LEGACY_SHORTCUT: shortcutPath }, 3000);
+  if (result.error || result.status !== 0 || !result.stdout) return null;
+  try {
+    return JSON.parse(result.stdout.trim());
+  } catch (e) {
+    return null;
+  }
+}
+
+function isLegacyNotificationShortcut(info) {
+  if (!info || info.exists !== true) return false;
+  const target = String(info.target || '').trim();
+  if (!target || !path.isAbsolute(target)) return false;
+  if (path.basename(target).toLowerCase() !== 'electron.exe') return false;
+  // The source notification presenter targets the raw Electron executable.
+  // Accept an existing absolute electron.exe anywhere: an installed build must
+  // still be able to retire a shortcut generated by an earlier source run.
+  let targetExists = false;
+  try { targetExists = fs.statSync(target).isFile(); } catch (e) { targetExists = false; }
+  if (!targetExists) return false;
+  if (String(info.arguments || '').trim() !== '') return false;
+  const icon = String(info.icon || '').trim().toLowerCase();
+  if (icon && icon !== ',0' && icon !== target.toLowerCase() + ',0') return false;
+  const appId = String(info.appId || '').trim();
+  return appId === WINDOWS_APP_ID || appId === LEGACY_DEV_APP_ID;
+}
+
+function uniqueLegacyBackupPath(directory) {
+  let candidate = path.join(directory, 'Electron.lnk.backup');
+  let suffix = 0;
+  while (fs.existsSync(candidate)) {
+    suffix += 1;
+    if (suffix > 99) return null;
+    candidate = path.join(directory, 'Electron.lnk.backup.' + suffix);
+  }
+  return candidate;
+}
+
+// Electron's Windows notification presenter registers a Start Menu shortcut
+// named after the source electron.exe PE product ("Electron") under the app's
+// AUMID. Explorer resolves that shortcut for the taskbar before it considers
+// the window relaunch properties, which is why the atom and "Electron" name
+// persisted. Retire only that exact notification-generated entry, preserving
+// its bytes under userData. User pins and unrelated shortcuts are untouched.
+function migrateLegacyNotificationShortcut() {
+  if (process.platform !== 'win32' || process.windowsStore) return false;
+  const shortcutPath = path.join(app.getPath('appData'), 'Microsoft', 'Windows',
+    'Start Menu', 'Programs', LEGACY_NOTIFICATION_SHORTCUT_NAME);
+  let stat;
+  try {
+    stat = fs.lstatSync(shortcutPath);
+  } catch (e) {
+    return false;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  const info = readLegacyShortcut(shortcutPath);
+  if (!isLegacyNotificationShortcut(info)) {
+    writeLog('legacy taskbar shortcut left untouched (identity mismatch)');
+    return false;
+  }
+  const backupDir = path.join(app.getPath('userData'), 'legacy-system-shortcuts');
+  let backupPath;
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    backupPath = uniqueLegacyBackupPath(backupDir);
+    if (!backupPath) throw new Error('backup name exhausted');
+    // Rename preserves the exact original bytes without copying or deleting.
+    fs.renameSync(shortcutPath, backupPath);
+  } catch (e) {
+    writeLog('legacy taskbar shortcut migration failed: ' + ((e && e.message) || e));
+    return false;
+  }
+  writeLog('legacy taskbar shortcut moved to ' + backupPath);
+
+  // SHCNE_DELETE (not RENAMEITEM) drops the AppID association; RENAMEITEM would
+  // associate the AUMID with the non-.lnk backup and leave Explorer iconless.
+  const notifyScript = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DshShellNotify {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  public static extern void SHChangeNotify(uint eventId, uint flags, string item1, string item2);
+}
+'@
+[DshShellNotify]::SHChangeNotify(2, 0x1005, $env:DL_LEGACY_SHORTCUT, $null)
+`;
+  const result = runWindowsPowerShell(notifyScript,
+    { DL_LEGACY_SHORTCUT: shortcutPath }, 700);
+  if (result.error || result.status !== 0) {
+    writeLog('legacy taskbar shortcut Shell notification failed');
+  }
+  return true;
 }
 
 function createWindow() {
@@ -363,6 +545,8 @@ function createWindow() {
       additionalArguments: TEST_HOOKS ? ['--dl-test-hooks'] : [],
     },
   });
+
+  applyWindowsTaskbarIdentity(mainWindow);
 
   // P0（S9）：窗口打开/导航加固——远程页面绝不能继承 preload
   mainWindow.webContents.setWindowOpenHandler(function () {
@@ -443,6 +627,15 @@ function createWindow() {
 // 注意：Electron 的 Notification 只 new 出来不会显示，必须显式调用 show()。
 function showAlertNotification(alert) {
   try {
+    // Raw Electron on Windows uses electron.exe's PE product name ("Electron")
+    // when its notification presenter registers a Start Menu shortcut. That
+    // shortcut then owns the taskbar identity for our AUMID. Installed builds
+    // and other platforms keep system notifications; source runs retain all
+    // in-app feedback.
+    if (process.platform === 'win32' && !app.isPackaged) {
+      writeLog('system notification suppressed in raw Windows development');
+      return;
+    }
     if (!Notification.isSupported()) return;
     const metricKey = (alert && alert.metric_key) || '';
     const num = Number(alert && alert.value);
@@ -837,7 +1030,12 @@ function isTrustedPage(url) {
     var u = new URL(url);
     if (u.protocol !== 'file:') return false;
     var expected = pathToFileURL(path.join(__dirname, 'dashboard.html')).href;
-    return u.href.split('#')[0].split('?')[0] === expected;
+    var actual = u.href.split('#')[0].split('?')[0];
+    if (process.platform === 'win32') {
+      actual = actual.toLowerCase();
+      expected = expected.toLowerCase();
+    }
+    return actual === expected;
   } catch (e) {
     return false;
   }
@@ -847,8 +1045,16 @@ function trustedSender(event) {
   try {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     if (!event || event.sender !== mainWindow.webContents) return false;
-    if (!event.senderFrame) return false;
-    return isTrustedPage(event.senderFrame.url);
+    var frame = event.senderFrame;
+    if (!frame) return false;
+    // Only the main frame may call business APIs. If the frame URL is temporarily
+    // unavailable, fall back to the current top-level URL after proving the sender
+    // is the main frame; this does not admit subframes or other windows.
+    if (frame.parent) return false;
+    if (isTrustedPage(frame.url)) return true;
+    // Only a missing frame URL may use the current top-level URL fallback.
+    // A present-but-untrusted frame URL (for example data:) must never be accepted.
+    return !frame.url && isTrustedPage(mainWindow.webContents.getURL());
   } catch (e) {
     return false;
   }
@@ -950,6 +1156,8 @@ function openTerminalWindow(sessionInfo, deviceId, deviceName) {
       throw new Error('synthetic terminal window failure');
     }
     terminalWindow = new BrowserWindow({
+      // Terminal is a separate taskbar window; it needs the same brand icon.
+      icon: nativeImage.createFromPath(getWindowIcon()),
       width: 900,
       height: 600,
       minWidth: 600,
@@ -966,6 +1174,7 @@ function openTerminalWindow(sessionInfo, deviceId, deviceName) {
         spellcheck: false,
       },
     });
+    applyWindowsTaskbarIdentity(terminalWindow);
     terminalSession.webContentsId = terminalWindow.webContents.id;
     terminalWindow.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
     terminalWindow.webContents.on('will-navigate', function (event, url) {
@@ -1861,7 +2070,10 @@ try { app.setPath('userData', ORIGINAL_USER_DATA); } catch (e) {}
 // 否则运行进程与安装快捷方式的 AUMID 不一致，固定到任务栏会出现重复按钮/固定项不合并。
 // MSIX/商店包的 AUMID 由系统按包标识分配，硬设会破坏商店包身份，故仅在非商店包设置。
 if (!process.windowsStore) {
-  app.setAppUserModelId('com.digitallab.desktop');
+  // The same AUMID must be used by source and installed builds. The installed
+  // NSIS shortcut uses build.appId, so a separate dev ID would create a second
+  // taskbar identity and duplicate buttons.
+  app.setAppUserModelId(WINDOWS_APP_ID);
 }
 
 // ── 去掉窗口菜单栏 ──
@@ -1909,6 +2121,10 @@ app.whenReady().then(() => {
       try { event.preventDefault(); } catch (e) {}
     });
   });
+  // Must run before the first window/notification initialization.
+  try { migrateLegacyNotificationShortcut(); } catch (e) {
+    writeLog('legacy taskbar shortcut migration error: ' + ((e && e.message) || e));
+  }
   createWindow();
   createTray();
   startPython();

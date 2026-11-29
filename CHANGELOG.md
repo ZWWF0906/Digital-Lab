@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.6.1 - 2026-11-29
+
+### Fixed
+
+- AI/auth token decryption failures no longer block loading a valid NAS device, NAS monitoring, SSH or the terminal
+
+- Credential readiness is scoped per feature, and the migration cache refreshes after save, clear or reload
+
+- Device save cancellation is shown as cancelled instead of "unknown error"; missing or invalid NAS credentials produce distinct errors
+
+- Terminal panel title, button and hint text are localized; an online device's "Open terminal" action is no longer mislabeled as "Add a NAS in Settings"
+
+- The terminal device card no longer replays its entrance animation on every status update
+
+- `npm start` now launches the branded GUI runtime even when `ELECTRON_RUN_AS_NODE` is inherited, and prepares a per-user development shortcut so Windows can resolve the branded taskbar icon
+
+### Distribution
+
+- Microsoft Store AppX package for DigitalLab 1.6.1 prepared for submission (x64, unsigned; Store signing occurs during certification)
+
 ## v1.6.0 - 2026-11-09
 
 ### Added

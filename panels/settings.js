@@ -182,12 +182,24 @@ export function init(container, api) {
       const clearPass = !!overlay.querySelector('.modal-dev-clear-pass')?.checked;
       try {
         const res = await api.saveDevice(newDevice, dirty);
+        if (res && res.canceled) {
+          showToast(T('common.canceled'));
+          return;
+        }
         if (!res || !res.ok) {
           showToast(T('common.saveFailed', { message: backendErrorText(res) || T('common.unknownError') }), true);
           return;
         }
         if (clearPass) {
-          await api.clearCredential('nas_password', newDevice.name);
+          const cleared = await api.clearCredential('nas_password', newDevice.name);
+          if (cleared && cleared.canceled) {
+            showToast(T('common.canceled'));
+            return;
+          }
+          if (!cleared || !cleared.ok) {
+            showToast(T('common.saveFailed', { message: backendErrorText(cleared) || T('common.unknownError') }), true);
+            return;
+          }
         }
         closeModal();
         await loadConfig();
@@ -220,6 +232,15 @@ export function init(container, api) {
           const saveDevicePayload = { name: device.name, host: device.host, port: device.port, username: device.username };
           if (passVal) saveDevicePayload.password = passVal;
           const saved = await api.saveDevice(saveDevicePayload, saveDirty);
+          if (saved && saved.canceled) {
+            if (resultEl) {
+              resultEl.textContent = T('common.canceled');
+              resultEl.style.color = 'var(--text-secondary)';
+            }
+            btn.classList.remove('testing');
+            btn.textContent = T('set.dev.test');
+            return;
+          }
           if (!saved || !saved.ok) {
             if (resultEl) {
               resultEl.textContent = T('set.dev.testFail', { message: backendErrorText(saved) || T('set.dev.connFailed') });
@@ -368,6 +389,10 @@ export function init(container, api) {
         if (!target) return;
         try {
           const res = await api.deleteDevice(target.name);
+          if (res && res.canceled) {
+            showToast(T('common.canceled'));
+            return;
+          }
           if (!res || !res.ok) {
             showToast(T('common.saveFailed', { message: backendErrorText(res) || T('common.unknownError') }), true);
             return;
@@ -509,6 +534,10 @@ export function init(container, api) {
     el.querySelector('#btn-clear-ai-key')?.addEventListener('click', async () => {
       try {
         const res = await api.clearCredential('ai_key');
+        if (res && res.canceled) {
+          showToast(T('common.canceled'));
+          return;
+        }
         if (res && res.ok) {
           showToast(T('set.ai.keyCleared'));
           await loadConfig();
@@ -864,7 +893,7 @@ export function init(container, api) {
     const el = panelEls.about;
     el.innerHTML = `
       <div class="settings-group" style="text-align:center;padding:32px">
-        <div style="font-size:1.4rem;font-weight:300;margin-bottom:8px">DigitalLab <span id="about-version">1.6.0</span></div>
+        <div style="font-size:1.4rem;font-weight:300;margin-bottom:8px">DigitalLab <span id="about-version">1.6.1</span></div>
         <div style="color:var(--text-secondary);font-size:0.85rem;margin-bottom:20px">${T('set.about.slogan')}</div>
         <div style="color:var(--text-tertiary);font-size:0.75rem;line-height:1.8">
           <div>${T('set.about.features')}</div>
@@ -879,7 +908,7 @@ export function init(container, api) {
     `;
     el.querySelector('#btn-feedback').addEventListener('click', showFeedbackModal);
 
-    // 版本号动态读取：先用与当前产品一致的静态兜底，IPC 返回后覆盖；读取失败时保留 1.6.0，绝不显示旧版本
+    // 版本号动态读取：先用与当前产品一致的静态兜底，IPC 返回后覆盖；读取失败时保留 1.6.1，绝不显示旧版本
     const verEl = el.querySelector('#about-version');
     if (verEl) {
       try {

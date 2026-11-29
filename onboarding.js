@@ -174,6 +174,10 @@
           var payload = { name: rec.name, host: rec.host, port: rec.port, username: rec.username };
           if (rec.password) payload.password = rec.password;
           var r = await api.saveDevice(payload, ['password']);
+          if (r && r.canceled) {
+            setMsg(el.devMsg, T('common.canceled'), '');
+            busy = false; renderFoot(); return false;
+          }
           if (!r || r.ok === false) {
             setMsg(el.devMsg, T('common.saveFailed', { message: backendErrorText(r) || T('common.unknownError') }), 'is-error');
             busy = false; renderFoot(); return false;

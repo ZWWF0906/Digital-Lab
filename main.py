@@ -539,7 +539,14 @@ def cmd_json_mode():
         from core import secret_store as _secret_store
         _mig = _secret_store.ensure_credentials_ready()
         if not _mig.get("ok"):
-            print("credential migration blocked: %s" % _mig.get("error", "failed"),
+            _health = _secret_store.credential_health()
+            _scope_errors = []
+            for _scope in ("ai", "auth_token", "nas"):
+                _state = (_health.get("scopes") or {}).get(_scope) or {}
+                if _state.get("ok") is False:
+                    _scope_errors.append("%s:%s" % (_scope, _state.get("state", "error")))
+            print("credential migration blocked: %s; scopes=%s" %
+                  (_mig.get("error", "failed"), ",".join(_scope_errors) or "unknown"),
                   file=sys.stderr, flush=True)
     except Exception:
         pass
@@ -646,10 +653,21 @@ def cmd_json_mode():
             }
         disk = hw.get("disk")
         if disk:
+            partitions = []
+            for part in (disk.get("partitions") or [])[:16]:
+                if not isinstance(part, dict):
+                    continue
+                partitions.append({
+                    "letter": part.get("letter", ""),
+                    "total_gb": part.get("total_gb", 0),
+                    "free_gb": part.get("free_gb", 0),
+                    "label": part.get("label", ""),
+                })
             result["disk"] = {
                 "model": disk.get("model", ""),
                 "capacity_gb": disk.get("capacity_gb", 0),
                 "type": disk.get("type", ""),
+                "partitions": partitions,
             }
         sys_info = hw.get("system")
         if sys_info:
@@ -818,6 +836,7 @@ def cmd_json_mode():
         - SSH stderr 单独排空，不混入终端输出
         """
         import uuid
+        from core import secret_store as _ss
         sid = str(uuid.uuid4())[:8]
         try:
             import paramiko
@@ -826,7 +845,10 @@ def cmd_json_mode():
             # 按设备名称匹配（name），不是 host IP
             device = next((d for d in nas_devices if d.get("name") == host), None)
             if not device:
-                return {"error": {"code": "term.err.deviceNotConfigured", "params": {"host": host}}}
+                state = _ss.nas_device_credential_state(host)
+                code = ("term.err.credentialUnavailable" if state == "unusable"
+                        else "term.err.deviceNotConfigured")
+                return {"error": {"code": code, "params": {"host": host}}}
             username = device.get("username", "")
             password = device.get("password", "")
             if not username:
@@ -1542,6 +1564,11 @@ def cmd_json_mode():
         out["nas_devices"] = [item for item in
                               (_public_device(x) for x in (devices if isinstance(devices, list) else []))
                               if item]
+        try:
+            from core import secret_store as _ss
+            out["credential_health"] = _ss.credential_health()
+        except Exception:
+            out["credential_health"] = None
         out["ok"] = True
         return out
 
@@ -1637,6 +1664,8 @@ def cmd_json_mode():
         try:
             _atomic_write_json(cfg.config_file, public)
             _atomic_write_json(_get_user_config_path(), user)
+            from core import secret_store as _ss
+            _ss.invalidate_credentials_cache()
         except Exception as e:
             return _err_resp("cfg.err.writeFailed", detail=str(e)[:120])
         return {"ok": True, "changed": True}
@@ -1699,6 +1728,8 @@ def cmd_json_mode():
         user["nas_devices"] = devices
         try:
             _atomic_write_json(_get_user_config_path(), user)
+            from core import secret_store as _ss
+            _ss.invalidate_credentials_cache()
         except Exception as e:
             return _err_resp("cfg.err.writeFailed", detail=str(e)[:120])
         return {"ok": True, "device": _public_device(existing)}
@@ -1713,6 +1744,8 @@ def cmd_json_mode():
         user["nas_devices"] = kept
         try:
             _atomic_write_json(_get_user_config_path(), user)
+            from core import secret_store as _ss
+            _ss.invalidate_credentials_cache()
         except Exception as e:
             return _err_resp("cfg.err.writeFailed", detail=str(e)[:120])
         return {"ok": True}
@@ -1740,6 +1773,8 @@ def cmd_json_mode():
             return _err_resp("cfg.err.invalidValue", detail="未知凭据类型")
         try:
             _atomic_write_json(_get_user_config_path(), user)
+            from core import secret_store as _ss
+            _ss.invalidate_credentials_cache()
         except Exception as e:
             return _err_resp("cfg.err.writeFailed", detail=str(e)[:120])
         return {"ok": True}
@@ -1747,36 +1782,12 @@ def cmd_json_mode():
     def _get_nas_devices():
         """内部使用：只从用户凭据配置读取并严格解密 NAS 凭据。
 
-        BB-C1-01-R1：旧 config.json 不再作为 NAS 凭据来源；迁移失败时返回空列表，
-        不把未保护的旧密码交给 Paramiko。
+        BB-C1-01-R1：旧 config.json 不再作为 NAS 凭据来源。
+        BB-C1-01-R2：NAS 设备按设备独立校验，不能因为无关的 AI/auth_token
+        凭据损坏而把全部设备清空。无效密码仍然失败关闭，不回退明文。
         """
         from core import secret_store as _ss
-        if not _ss.ensure_credentials_ready().get("ok"):
-            return []
-        user_config_path = _get_user_config_path()
-        if not os.path.exists(user_config_path):
-            return []
-        try:
-            with open(user_config_path, "r", encoding="utf-8") as f:
-                user_data = json.load(f)
-        except Exception:
-            return []
-        devices = user_data.get("nas_devices") if isinstance(user_data, dict) else None
-        if not isinstance(devices, list):
-            return []
-        out = []
-        for item in devices:
-            if not isinstance(item, dict):
-                continue
-            entry = dict(item)
-            if "password" in entry:
-                ok, plain = _ss.get_runtime_secret(entry.get("password"))
-                if not ok:
-                    # 失败关闭：该设备不进入运行时，旧明文也不会被使用。
-                    continue
-                entry["password"] = plain
-            out.append(entry)
-        return out
+        return _ss.load_nas_devices()
 
     def _resolve_device(device_id):
         """按设备名解析已保存设备；未知设备返回 None（S5：不接受任意 host/port）。"""
@@ -1790,9 +1801,12 @@ def cmd_json_mode():
 
     def _nas_connection_test(device_id):
         """连通性测试：只接受已保存设备名；先校验主机身份，未信任不发凭据。"""
+        from core import secret_store as _ss
         device = _resolve_device(device_id)
         if device is None:
-            return _err_resp("ssh.err.deviceNotConfigured", device=str(device_id)[:64])
+            state = _ss.nas_device_credential_state(device_id)
+            code = "ssh.err.credentialUnavailable" if state == "unusable" else "ssh.err.deviceNotConfigured"
+            return _err_resp(code, device=str(device_id)[:64])
         host = device.get("host", "")
         try:
             port = int(device.get("port") or 22)
@@ -1826,9 +1840,12 @@ def cmd_json_mode():
                           lambda: _nas_connection_test(device_id), "nas_test_result")
 
     def _ssh_probe(device_id):
+        from core import secret_store as _ss
         device = _resolve_device(device_id)
         if device is None:
-            return _err_resp("ssh.err.deviceNotConfigured")
+            state = _ss.nas_device_credential_state(device_id)
+            code = "ssh.err.credentialUnavailable" if state == "unusable" else "ssh.err.deviceNotConfigured"
+            return _err_resp(code, device=str(device_id)[:64])
         host = device.get("host", "")
         try:
             port = int(device.get("port") or 22)
@@ -1851,9 +1868,12 @@ def cmd_json_mode():
         }
 
     def _ssh_confirm_trust(device_id, fingerprint, replace=False):
+        from core import secret_store as _ss
         device = _resolve_device(device_id)
         if device is None:
-            return _err_resp("ssh.err.deviceNotConfigured")
+            state = _ss.nas_device_credential_state(device_id)
+            code = "ssh.err.credentialUnavailable" if state == "unusable" else "ssh.err.deviceNotConfigured"
+            return _err_resp(code, device=str(device_id)[:64])
         host = device.get("host", "")
         try:
             port = int(device.get("port") or 22)
@@ -2129,6 +2149,8 @@ def cmd_json_mode():
                     reload_errors.append("stop_nas: " + str(_e))
                 # 2. 清理已删除设备的残留状态
                 try:
+                    from core import secret_store as _ss
+                    _ss.invalidate_credentials_cache()
                     devices = _get_nas_devices()
                     device_names = {d.get("name", "") for d in devices if d.get("name")}
                     nas_state = system_state.get("nas", {})

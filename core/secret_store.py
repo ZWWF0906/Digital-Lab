@@ -192,7 +192,9 @@ def migrate_user_config(path=None) -> dict:
 # - “key 是否存在”决定优先级，而不是“文件是否存在”：user 有该 key（包括空数组）时，
 #   旧值不再参与；user 缺少该 key 时才从 legacy 迁移。
 # - 加密全部在内存完成后再原子写 user；验证成功后才清理 legacy 的敏感字段。
-# - 任一步失败 -> credentials_blocked，运行时不得使用旧明文。
+# - 任一步失败 -> credentials_blocked；调用方必须按功能 scope 校验，
+#   不能把无关凭据（例如 AI Key）的失败当成 NAS 设备不可用，也不能使用旧明文。
+# - NAS 设备由 load_nas_devices() 按设备独立校验；AI 由 AI 配置加载独立校验。
 _MIGRATION_LOCK = threading.RLock()
 _MIGRATION_RESULT = None
 
@@ -411,6 +413,190 @@ def ensure_credentials_ready(force=False) -> dict:
                       "blocked": True, "error": "migrationException"}
         _MIGRATION_RESULT = result
         return dict(result)
+
+
+def invalidate_credentials_cache():
+    """Discard the global migration cache after credentials are changed.
+
+    Runtime features do not use this cache as a cross-feature gate; it exists
+    only to avoid repeating the legacy migration scan. Credential writers call
+    this so a later explicit ensure_credentials_ready() sees the new file.
+    """
+    global _MIGRATION_RESULT
+    with _MIGRATION_LOCK:
+        _MIGRATION_RESULT = None
+
+
+def _credential_value_state(value):
+    """Describe one credential without ever returning its plaintext."""
+    if value is None or value == "":
+        return {"configured": False, "state": "absent", "ok": True}
+    if not isinstance(value, str):
+        return {"configured": True, "state": "invalidType", "ok": False}
+    if not is_protected(value):
+        # Legacy plaintext must never become a runtime credential.
+        return {"configured": True, "state": "notProtected", "ok": False}
+    if unprotect(value) is None:
+        return {"configured": True, "state": "secretUnreadable", "ok": False}
+    return {"configured": True, "state": "protected", "ok": True}
+
+
+def _nas_password_state(value):
+    """NAS needs an actual decryptable password for the current auth path.
+
+    Unlike an optional AI key, a missing/empty NAS password cannot authenticate
+    through this product path, so it is reported as unavailable rather than as
+    a successfully configured-but-absent credential.
+    """
+    state = _credential_value_state(value)
+    if state.get("state") == "absent":
+        return {"configured": False, "state": "missing", "ok": False}
+    return state
+
+
+def _read_user_for_credentials(path=None):
+    if path:
+        user_path = path
+    else:
+        try:
+            from core.config import _get_user_config_path
+            user_path = _get_user_config_path()
+        except Exception:
+            appdata = os.environ.get("APPDATA", os.path.expanduser("~"))
+            user_path = os.path.join(appdata, "DigitalLab", "user_config.json")
+    exists, user, error = _read_json_dict(user_path)
+    return user_path, exists, user, error
+
+
+def nas_device_credential_state(name, path=None):
+    """Return missing/ready/unusable for one configured NAS device.
+
+    Read-only; does not migrate or write the user configuration. A present
+    configured name with no password, plaintext password, or undecryptable
+    DPAPI password is ``unusable``; a truly unknown name is ``missing``. The
+    NAS runtime uses this distinction for credential-specific errors.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return "missing"
+    _user_path, _exists, user, error = _read_user_for_credentials(path)
+    if error or not isinstance(user, dict):
+        return "missing"
+    devices = user.get("nas_devices")
+    if not isinstance(devices, list):
+        return "missing"
+    for item in devices:
+        if not isinstance(item, dict) or item.get("name") != name.strip():
+            continue
+        state = _nas_password_state(item.get("password"))
+        return "ready" if state["ok"] else "unusable"
+    return "missing"
+
+
+def load_nas_devices(path=None):
+    """Load usable NAS device entries for runtime use.
+
+    This is deliberately independent from AI/auth_token health. Each device is
+    validated on its own; a device with a missing/empty password, a plaintext
+    password, or an undecryptable DPAPI password is skipped, while other
+    devices remain usable. The caller receives plaintext only for devices that
+    passed strict DPAPI validation and must not log or persist the result.
+    """
+    _user_path, _exists, user, error = _read_user_for_credentials(path)
+    if error or not isinstance(user, dict):
+        return []
+    raw_devices = user.get("nas_devices")
+    if not isinstance(raw_devices, list):
+        return []
+    result = []
+    for item in raw_devices:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        state = _nas_password_state(entry.get("password"))
+        if not state["ok"]:
+            # Fail closed for this device only. No plaintext fallback.
+            continue
+        if "password" in entry:
+            ok, plain = get_runtime_secret(entry.get("password"))
+            if not ok:
+                continue
+            entry["password"] = plain
+        result.append(entry)
+    return result
+
+
+def credential_health(path=None):
+    """Return per-feature credential health without exposing secret values.
+
+    AI and auth_token are reported independently from NAS. NAS remains usable
+    when an unrelated AI credential is unreadable; individual invalid NAS
+    devices are reported and skipped by load_nas_devices().
+    """
+    user_path, exists, user, error = _read_user_for_credentials(path)
+    ai_state = {"configured": False, "state": "absent", "ok": True}
+    token_state = {"configured": False, "state": "absent", "ok": True}
+    nas_devices = []
+    nas_ready = False
+    nas_invalid = 0
+
+    if error or not isinstance(user, dict):
+        read_error = error or ("user:" + ("notObject" if exists else "missing"))
+        return {
+            "ok": False,
+            "user_config_exists": bool(exists),
+            "scopes": {
+                "ai": {"configured": False, "state": "readFailed", "ok": False,
+                       "error": read_error},
+                "auth_token": {"configured": False, "state": "readFailed",
+                               "ok": False, "error": read_error},
+                "nas": {"configured": False, "state": "readFailed",
+                        "ok": False, "ready": False, "devices": [],
+                        "error": read_error},
+            },
+            "migration": dict(_MIGRATION_RESULT) if _MIGRATION_RESULT else None,
+        }
+
+    ai = user.get("ai")
+    if isinstance(ai, dict):
+        openai = ai.get("openai")
+        if isinstance(openai, dict):
+            ai_state = _credential_value_state(openai.get("api_key"))
+    token_state = _credential_value_state(user.get("auth_token"))
+
+    raw_devices = user.get("nas_devices")
+    if isinstance(raw_devices, list):
+        for item in raw_devices:
+            if not isinstance(item, dict):
+                nas_invalid += 1
+                continue
+            state = _nas_password_state(item.get("password"))
+            entry = {"name": str(item.get("name") or ""), "state": state["state"],
+                     "ok": bool(state["ok"])}
+            nas_devices.append(entry)
+            if state["ok"]:
+                nas_ready = True
+            else:
+                nas_invalid += 1
+    nas_scope = {
+        "configured": bool(nas_devices),
+        "state": "ready" if nas_ready and nas_invalid == 0
+                 else ("partial" if nas_ready else "unusable"),
+        "ok": nas_invalid == 0,
+        "ready": nas_ready,
+        "devices": nas_devices,
+    }
+    scopes = {
+        "ai": ai_state,
+        "auth_token": token_state,
+        "nas": nas_scope,
+    }
+    return {
+        "ok": all(scope.get("ok", False) for scope in scopes.values()),
+        "user_config_exists": bool(exists),
+        "user_config_path": user_path,
+        "scopes": scopes,
+        "migration": dict(_MIGRATION_RESULT) if _MIGRATION_RESULT else None,
+    }
 
 
 def credentials_blocked() -> bool:

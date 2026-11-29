@@ -15,6 +15,7 @@
     'common.tip.body':      'This feature is still in testing and may behave unexpectedly',
     'common.saveFailed':    'Save failed: {message}',
     'common.unknownError':  'Unknown error',
+    'common.canceled':      'Action cancelled',
 
     // Sidebar navigation (panels/index.js)
     'nav.dashboard':    'Dashboard',
@@ -69,6 +70,7 @@
     'dash.metric.gpu':       'GPU',
     'dash.metric.memory':    'Memory',
     'dash.metric.disk':      'Disk',
+    'dash.disk.partition':   '{letter}: {free} GB free / {total} GB',
     'dash.metric.network':   'Network',
     'dash.hw.title':         'Hardware Info',
     'dash.proc.title':       'Top 15 Processes',
@@ -113,8 +115,11 @@
 
     // Terminal panel (panels/terminal.js) — tip modal text now shared via common.tip.*
     'term.placeholder.title': 'NAS Terminal',
-    'term.placeholder.desc':  'No NAS device available',
+    'term.placeholder.desc':  'No online NAS device. Confirm the device is connected in Settings.',
     'term.placeholder.btn':   'Add a NAS in Settings',
+    'term.open':              'Open terminal',
+    'term.connectedHint':     'Terminal opened in a separate window',
+    'term.openFailed':        'Unable to open the terminal. Check the device credentials or try again.',
     'term.offline':          'NAS devices are currently offline',
     // In-terminal notice lines: full-sentence templates; the [ERROR] prefix and ANSI codes stay in code
     'term.connecting':       'Connecting to {name}...',
@@ -323,6 +328,9 @@
     'nas.err.rateLimited':         'Too many requests; please try again shortly',
     // Terminal errors (main.py ssh_terminal_init)
     'term.err.deviceNotConfigured': 'Device is not configured: {host}',
+    'term.err.credentialUnavailable': 'Device credentials are unavailable; re-save the NAS password: {host}',
+    'ssh.err.deviceNotConfigured': 'Device is not configured: {device}',
+    'ssh.err.credentialUnavailable': 'Device credentials are unavailable; re-save the NAS password: {device}',
     'term.err.deviceUserMissing':   'No username configured for device: {host}',
     'term.err.sessionGone':         'Session ended, reconnecting',
     // Generic network error (main.py test_nas_connection)

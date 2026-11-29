@@ -685,8 +685,13 @@ def start_nas_monitor():
     for _k in SENSITIVE_KEYS:
         raw_config.pop(_k, None)
 
-    # user_config 是凭据的唯一来源；迁移失败时 devices=[]，绝不回退 legacy。
-    migration = _ss.ensure_credentials_ready()
+    # user_config 是凭据的唯一来源；旧明文绝不回退。
+    # BB-C1-01-R2：NAS 只依赖每台设备自己的 DPAPI 状态，不能因为
+    # 无关的 AI/auth_token 凭据损坏而被整体清空。
+    try:
+        _ss.ensure_credentials_ready()
+    except Exception:
+        pass
     user_config_path = _get_user_config_path()
     user_data = {}
     if os.path.exists(user_config_path):
@@ -700,21 +705,7 @@ def start_nas_monitor():
             if _k not in SENSITIVE_KEYS:
                 raw_config[_k] = _v
 
-    devices = []
-    if migration.get("ok"):
-        raw_devices = user_data.get("nas_devices") if isinstance(user_data, dict) else None
-        if isinstance(raw_devices, list):
-            for _d in raw_devices:
-                if not isinstance(_d, dict):
-                    continue
-                entry = dict(_d)
-                if "password" in entry:
-                    ok, plain = _ss.get_runtime_secret(entry.get("password"))
-                    if not ok:
-                        # 失败关闭：不把未保护/不可解密密码交给 Paramiko。
-                        continue
-                    entry["password"] = plain
-                devices.append(entry)
+    devices = _ss.load_nas_devices()
     mock_enabled = raw_config.get("nas_mock_enabled", False)
 
     # ── Mock 模式：无真实设备时提供测试数据 ──

@@ -384,7 +384,29 @@ export function init(container, api) {
       } else if (m.key === 'disk') {
         val = monitor.disk || 0;
         const dsk = hardware.disk || {};
-        info = dsk.capacity_gb ? `${dsk.capacity_gb} GB` : '';
+        // monitor.disk is the MAX used partition, while capacity_gb is the
+        // physical drive total. Showing them together falsely implies e.g.
+        // "94.9% of 954 GB". Match the bar to the worst partition instead.
+        const parts = Array.isArray(dsk.partitions) ? dsk.partitions : [];
+        let worst = null;
+        parts.forEach((p) => {
+          const total = Number(p && p.total_gb);
+          const free = Number(p && p.free_gb);
+          if (!(total > 0) || !Number.isFinite(free)) return;
+          const usedPct = (total - free) / total * 100;
+          if (!worst || usedPct > worst.usedPct) {
+            worst = { letter: p.letter || '', free: free, total: total, usedPct: usedPct };
+          }
+        });
+        if (worst && worst.letter) {
+          info = t('dash.disk.partition', {
+            letter: worst.letter,
+            free: Math.round(worst.free),
+            total: Math.round(worst.total),
+          });
+        } else {
+          info = dsk.capacity_gb ? `${dsk.capacity_gb} GB` : '';
+        }
       }
 
       val = Math.min(Math.max(val, 0), 100);

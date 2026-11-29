@@ -175,14 +175,9 @@ def _load_ai_config() -> dict:
     user_config.json 位于 APPDATA 环境变量指向的 DigitalLab 目录，由设置面板保存 AI 配置
     （结构：{"ai": {"provider": ..., "ollama": {...,}, "openai": {...}}}）。
     """
-    # BB-C1-01-R1：先统一迁移/校验凭据；迁移失败时不得使用旧明文 AI Key。
-    try:
-        from core import secret_store as _ss
-        if not _ss.ensure_credentials_ready().get("ok"):
-            return {}
-    except Exception:
-        return {}
-
+    # BB-C1-01-R2：AI 只使用 AI 自身的凭据状态；NAS/auth_token 的
+    # 凭据损坏不能把 AI 配置整体清空。API Key 仍通过严格 DPAPI 校验，
+    # 无法解密的 key 会被置空并在请求阶段返回明确的 AI 错误。
     # ── 1. 优先 user_config.json ──
     user_path = None
     try:

@@ -15,6 +15,7 @@
     'common.tip.body':      'この機能はまだテスト段階のため、異常が発生する可能性があります',
     'common.saveFailed':    '保存に失敗しました: {message}',
     'common.unknownError':  '不明なエラー',
+    'common.canceled':      '操作はキャンセルされました',
 
     // サイドバー（panels/index.js）
     'nav.dashboard':    'ダッシュボード',
@@ -69,6 +70,7 @@
     'dash.metric.gpu':       'GPU',
     'dash.metric.memory':    'メモリ',
     'dash.metric.disk':      'ディスク',
+    'dash.disk.partition':   '{letter}: {free} GB 空き / {total} GB',
     'dash.metric.network':   'ネットワーク',
     'dash.hw.title':         'ハードウェア情報',
     'dash.proc.title':       'プロセス Top 15',
@@ -113,8 +115,11 @@
 
     // ターミナルパネル（panels/terminal.js）—— 通知ダイアログは common.tip.* を共用
     'term.placeholder.title': 'NAS ターミナル',
-    'term.placeholder.desc':  '利用可能な NAS デバイスがありません',
+    'term.placeholder.desc':  'オンラインの NAS デバイスがありません。設定で接続を確認してください',
     'term.placeholder.btn':   '設定で NAS を追加',
+    'term.open':              'ターミナルを開く',
+    'term.connectedHint':     'ターミナルを別ウィンドウで開きました',
+    'term.openFailed':        'ターミナルを開けません。デバイスの資格情報を確認するか、後でもう一度お試しください',
     'term.offline':          'NAS デバイスは現在オフラインです',
     // ターミナル内の通知行：文テンプレート。[ERROR] 接頭辞と ANSI カラーコードはコード側に残す
     'term.connecting':       '{name} に接続しています...',
@@ -323,6 +328,9 @@
     'nas.err.rateLimited':         '操作が頻繁すぎます。しばらくして再試行してください',
     // ターミナルのエラー（main.py の ssh_terminal_init）
     'term.err.deviceNotConfigured': 'デバイス設定が見つかりません: {host}',
+    'term.err.credentialUnavailable': 'デバイス資格情報を利用できません。NAS パスワードを再保存してください: {host}',
+    'ssh.err.deviceNotConfigured': 'デバイス設定が見つかりません: {device}',
+    'ssh.err.credentialUnavailable': 'デバイス資格情報を利用できません。NAS パスワードを再保存してください: {device}',
     'term.err.deviceUserMissing':   'デバイスにユーザー名が設定されていません: {host}',
     'term.err.sessionGone':         'セッションが終了しました。再接続します',
     // 汎用ネットワークエラー（main.py の test_nas_connection）

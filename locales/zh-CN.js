@@ -15,6 +15,7 @@
     'common.tip.body':      '功能仍在测试阶段，可能会出现异常',
     'common.saveFailed':    '保存失败: {message}',
     'common.unknownError':  '未知错误',
+    'common.canceled':      '操作已取消',
 
     // 侧栏导航（panels/index.js）
     'nav.dashboard':    '仪表盘',
@@ -69,6 +70,7 @@
     'dash.metric.gpu':       'GPU',
     'dash.metric.memory':    '内存',
     'dash.metric.disk':      '磁盘',
+    'dash.disk.partition':   '{letter}: {free} GB 可用 / {total} GB',
     'dash.metric.network':   '网络',
     'dash.hw.title':         '硬件信息',
     'dash.proc.title':       '进程 Top 15',
@@ -113,8 +115,11 @@
 
     // 终端面板（panels/terminal.js）—— 提示弹窗文案已抽到 common.tip.* 共用
     'term.placeholder.title': 'NAS 终端',
-    'term.placeholder.desc':  '暂无可用 NAS 设备',
+    'term.placeholder.desc':  '暂无在线 NAS 设备，请先在设置中确认设备已连接',
     'term.placeholder.btn':   '前往设置添加 NAS',
+    'term.open':              '打开终端',
+    'term.connectedHint':     '终端已在独立窗口打开',
+    'term.openFailed':        '无法打开终端，请检查设备凭据或稍后重试',
     'term.offline':          'NAS 设备当前离线',
     // 终端内提示行：整句模板；[ERROR] 前缀与 ANSI 颜色码留在代码里，不进词典
     'term.connecting':       '正在连接 {name}...',
@@ -323,6 +328,9 @@
     'nas.err.rateLimited':         '操作过于频繁，请稍后再试',
     // 终端错误（main.py 的 ssh_terminal_init）
     'term.err.deviceNotConfigured': '未找到设备配置: {host}',
+    'term.err.credentialUnavailable': '设备凭据不可用，请重新保存该 NAS 密码: {host}',
+    'ssh.err.deviceNotConfigured': '未找到设备配置: {device}',
+    'ssh.err.credentialUnavailable': '设备凭据不可用，请重新保存该 NAS 密码: {device}',
     'term.err.deviceUserMissing':   '设备未配置用户名: {host}',
     'term.err.sessionGone':         '会话已结束，正在重新连接',
     // 通用网络错误（main.py 的 test_nas_connection）
